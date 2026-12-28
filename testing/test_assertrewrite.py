@@ -38,6 +38,8 @@ from _pytest.assertion.rewrite import PYTEST_TAG
 from _pytest.assertion.rewrite import rewrite_asserts
 from _pytest.config import Config
 from _pytest.config import ExitCode
+from _pytest.fixtures import pytestconfig
+from _pytest.monkeypatch import monkeypatch
 from _pytest.pathlib import make_numbered_dir
 from _pytest.pytester import Pytester
 import pytest
@@ -50,7 +52,11 @@ def rewrite(src: str) -> ast.Module:
 
 
 def getmsg(
-    f, extra_ns: Mapping[str, object] | None = None, *, must_pass: bool = False
+    f,
+    extra_ns: Mapping[str, object] | None = None,
+    *,
+    must_pass: bool = False,
+
 ) -> str | None:
     """Rewrite the assertions in f, run it, and get the failure message."""
     src = "\n".join(_pytest._code.Code.from_function(f).source().lines)
@@ -428,25 +434,38 @@ class TestAssertionRewrite:
         lines = msg.splitlines()
         assert lines == ["assert cls == 42"]
 
-    def test_assertrepr_compare_same_width(self, request) -> None:
+
+    @pytest.mark.parametrize(
+        ("verbosity", "expected_line"),
+        [
+            pytest.param(
+                0,
+                "assert '123456789012...901234567890A' "
+                "== '123456789012...901234567890B'",
+                id="default",
+            ),
+            pytest.param(
+                2,
+                "assert '12345678901234567890123456789012345678901234567890A' "
+                "== '12345678901234567890123456789012345678901234567890B'",
+                id="vv",
+            ),
+        ],
+
+    )
+    def test_assertrepr_compare_same_width(
+        self, pytestconfig, monkeypatch, verbosity: int, expected_line: str
+    ) -> None:
         """Should use same width/truncation with same initial width."""
+        monkeypatch.setattr(pytestconfig.option, "verbose", verbosity)
 
         def f() -> None:
             assert "1234567890" * 5 + "A" == "1234567890" * 5 + "B"
 
         msg = getmsg(f)
         assert msg is not None
-        line = msg.splitlines()[0]
-        if request.config.getoption("verbose") > 1:
-            assert line == (
-                "assert '12345678901234567890123456789012345678901234567890A' "
-                "== '12345678901234567890123456789012345678901234567890B'"
-            )
-        else:
-            assert line == (
-                "assert '123456789012...901234567890A' "
-                "== '123456789012...901234567890B'"
-            )
+        assert msg.splitlines()[0] == expected_line
+
 
     def test_dont_rewrite_if_hasattr_fails(self, request) -> None:
         class Y:
@@ -961,13 +980,35 @@ class TestAssertionRewrite:
 
         getmsg(f5, must_pass=True)
 
-    def test_len(self, request) -> None:
+    @pytest.mark.parametrize(
+        ("verbose", "expected"),
+        [
+            pytest.param(
+                0,
+                "assert 10 == 11\n +  where 10 = len([0, 1, 2, 3, 4, 5, ...])",
+                id="default",
+            ),
+            pytest.param(
+                2,
+                "assert 10 == 11\n +  where 10 = len([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])",
+                id="vv",
+            ),
+        ],
+    )
+    def test_len(
+        self,
+        monkeypatch,
+        pytestconfig,
+        verbose: int,
+        expected: str
+    ) -> None:
         def f():
             values = list(range(10))
             assert len(values) == 11
 
+        monkeypatch.setattr(pytestconfig.option, "verbose", verbose)
         msg = getmsg(f)
-        assert msg == "assert 10 == 11\n +  where 10 = len([0, 1, 2, 3, 4, 5, ...])"
+        assert msg == expected
 
     def test_custom_reprcompare(self, monkeypatch) -> None:
         def my_reprcompare1(op, left, right) -> str:
